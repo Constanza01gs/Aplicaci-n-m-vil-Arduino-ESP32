@@ -1,0 +1,23 @@
+# Credenciales y configuraciones privadas
+secrets.h
+arduino_secrets.h
+.env
+.env.*
+
+# Archivos de compilación
+build/
+*.bin
+*.elf
+*.hex
+*.o
+*.map
+
+# Configuraciones de editores
+.vscode/
+.idea/
+
+# Archivos temporales
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store
