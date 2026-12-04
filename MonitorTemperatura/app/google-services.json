@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "37217223801",
+    "project_id": "monitortemperatura-edcb2",
+    "storage_bucket": "monitortemperatura-edcb2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:37217223801:android:be1a1f77b44ea4c0ea00a8",
+        "android_client_info": {
+          "package_name": "cl.inacap.monitortemperatura"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBJBbVMnY1xbk3A7_CxLlCb4XkTWgOO9OA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
