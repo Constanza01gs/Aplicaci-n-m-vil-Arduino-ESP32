@@ -2,7 +2,7 @@
 /*
  * ============================================================
  * SISTEMA IoT DE MONITOREO Y ALERTA DE TEMPERATURA
- * TEMPCONTROL - EVALUACION 3
+ * MONITORTEMPERATURA - EVALUACION 4
  * ESP32 - WIFI Y MQTT
  * ============================================================
  *
@@ -71,6 +71,7 @@
 #include <time.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 
 // ============================================================
@@ -88,16 +89,12 @@ const char* WIFI_PASSWORD = "CONTRASENA_DE_TU_WIFI";
 // CONFIGURACION MQTT
 // ============================================================
 
-// true: Conexion segura mediante TLS, puerto 8883.
-// false: Conexion temporal de prueba, puerto 1883.
-
-const bool USAR_TLS = true;
+// Conexion exclusiva mediante MQTT sobre TLS.
 
 const char* MQTT_SERVIDOR = "broker.emqx.io";
 
 const int MQTT_PUERTO_TLS = 8883;
 
-const int MQTT_PUERTO_PRUEBA = 1883;
 
 const char* MQTT_CLIENT_ID = "esp32_monitor_a7k2";
 
@@ -107,7 +104,7 @@ const char* MQTT_CLIENT_ID = "esp32_monitor_a7k2";
 // ============================================================
 
 // Los nombres deben coincidir exactamente con los
-// utilizados por la aplicacion movil TempControl.
+// utilizados por la aplicacion movil MonitorTemperatura.
 
 const char* TOPIC_TEMPERATURA =
   "monitor_a7k2/temperatura";
@@ -129,15 +126,32 @@ const char* TOPIC_CONEXION =
 // CERTIFICADO TLS
 // ============================================================
 
-// Descargar certificado desde:
-//
+// Certificado CA publicado por EMQX:
 // https://assets.emqx.com/data/broker.emqx.io-ca.crt
-//
-// Reemplazar el contenido por el certificado PEM completo.
+// Certificado raiz DigiCert Global Root CA.
 
 const char* CERTIFICADO_CA = R"EOF(
 -----BEGIN CERTIFICATE-----
-PEGAR_AQUI_EL_CERTIFICADO
+MIIDrzCCApegAwIBAgIQCDvgVpBCRrGhdWrJWZHHSjANBgkqhkiG9w0BAQUFADBh
+MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBD
+QTAeFw0wNjExMTAwMDAwMDBaFw0zMTExMTAwMDAwMDBaMGExCzAJBgNVBAYTAlVT
+MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j
+b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IENBMIIBIjANBgkqhkiG
+9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4jvhEXLeqKTTo1eqUKKPC3eQyaKl7hLOllsB
+CSDMAZOnTjC3U/dDxGkAV53ijSLdhwZAAIEJzs4bg7/fzTtxRuLWZscFs3YnFo97
+nh6Vfe63SKMI2tavegw5BmV/Sl0fvBf4q77uKNd0f3p4mVmFaG5cIzJLv07A6Fpt
+43C/dxC//AH2hdmoRBBYMql1GNXRor5H4idq9Joz+EkIYIvUX7Q6hL+hqkpMfT7P
+T19sdl6gSzeRntwi5m3OFBqOasv+zbMUZBfHWymeMr/y7vrTC0LUq7dBMtoM1O/4
+gdW7jVg/tRvoSSiicNoxBN33shbyTApOB6jtSj1etX+jkMOvJwIDAQABo2MwYTAO
+BgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUA95QNVbR
+TLtm8KPiGxvDl7I90VUwHwYDVR0jBBgwFoAUA95QNVbRTLtm8KPiGxvDl7I90VUw
+DQYJKoZIhvcNAQEFBQADggEBAMucN6pIExIK+t1EnE9SsPTfrgT1eXkIoyQY/Esr
+hMAtudXH/vTBH1jLuG2cenTnmCmrEbXjcKChzUyImZOMkXDiqw8cvpOp/2PV5Adg
+06O/nVsJ8dWO41P0jmP6P6fbtGbfYmbW0W5BjfIttep3Sp+dWOIrWcBAI+0tKIJF
+PnlUkiaY4IBIqDfv8NZ5YBberOgOzW6sRBc4L0na4UU+Krk2U886UAb3LujEV0ls
+YSEY1QSteDwsOoBrp+uvFRTp2InBuThs4pFsiv9kuXclVzDAGySj4dzp30d8tbQk
+CAUw7C29C79Fv1C5qfPrmAESrciIxpg0X40KPMbp1ZWVbd4=
 -----END CERTIFICATE-----
 )EOF";
 
@@ -171,7 +185,6 @@ const int RELE_INACTIVO = HIGH;
 
 WiFiClientSecure clienteSeguro;
 
-WiFiClient clientePrueba;
 
 PubSubClient mqtt;
 
@@ -205,10 +218,16 @@ unsigned long ultimoIntentoMQTT = 0;
 
 const unsigned long INTERVALO_RECONEXION = 5000;
 
+// Una trama UART incompleta no se conserva indefinidamente.
+const unsigned long TIEMPO_TRAMA_MS = 1000;
+
 
 // ============================================================
 // SETUP
 // ============================================================
+
+void activarEstadoSeguro();
+void controlarVentilador(bool encender);
 
 void setup() {
 
@@ -259,29 +278,11 @@ void setup() {
   // CONFIGURAR MQTT
   // ----------------------------------------------------------
 
-  if (USAR_TLS) {
+  clienteSeguro.setCACert(CERTIFICADO_CA);
+  clienteSeguro.setHandshakeTimeout(5);
 
-    clienteSeguro.setCACert(CERTIFICADO_CA);
-
-    clienteSeguro.setHandshakeTimeout(5);
-
-    mqtt.setClient(clienteSeguro);
-
-    mqtt.setServer(
-      MQTT_SERVIDOR,
-      MQTT_PUERTO_TLS
-    );
-  }
-
-  else {
-
-    mqtt.setClient(clientePrueba);
-
-    mqtt.setServer(
-      MQTT_SERVIDOR,
-      MQTT_PUERTO_PRUEBA
-    );
-  }
+  mqtt.setClient(clienteSeguro);
+  mqtt.setServer(MQTT_SERVIDOR, MQTT_PUERTO_TLS);
 
 
   // Configurar funcion para recibir mensajes MQTT.
@@ -318,6 +319,15 @@ void setup() {
 void loop() {
 
   // ----------------------------------------------------------
+  // FAIL-SAFE: ante perdida de una conexion detectada,
+  // pasar al estado de reposo del prototipo (ventilador OFF).
+  // ----------------------------------------------------------
+
+  if (WiFi.status() != WL_CONNECTED || !mqtt.connected()) {
+    activarEstadoSeguro();
+  }
+
+  // ----------------------------------------------------------
   // RECIBIR INFORMACION DESDE ARDUINO UNO
   // ----------------------------------------------------------
 
@@ -345,6 +355,11 @@ void loop() {
 
       mqtt.loop();
 
+      // Comprobar si la conexion se perdio durante mqtt.loop().
+      if (!mqtt.connected() || WiFi.status() != WL_CONNECTED) {
+        activarEstadoSeguro();
+        return;
+      }
 
       // Publicar estado pendiente del ventilador.
 
@@ -384,7 +399,7 @@ void mantenerWiFi() {
     // SINCRONIZAR HORA MEDIANTE NTP
     // --------------------------------------------------------
 
-    if (!ntpIniciado && USAR_TLS) {
+    if (!ntpIniciado) {
 
       configTime(
         0,
@@ -406,6 +421,8 @@ void mantenerWiFi() {
   // WIFI DESCONECTADO
   // ----------------------------------------------------------
 
+  activarEstadoSeguro();
+
   if (wifiInformado) {
 
     wifiInformado = false;
@@ -414,15 +431,7 @@ void mantenerWiFi() {
 
     // Cerrar la conexion de transporte anterior.
 
-    if (USAR_TLS) {
-
-      clienteSeguro.stop();
-    }
-
-    else {
-
-      clientePrueba.stop();
-    }
+    clienteSeguro.stop();
   }
 
 
@@ -467,10 +476,12 @@ void mantenerMQTT() {
     return;
   }
 
+  // Desactivar el actuador antes de cualquier nuevo intento.
+  activarEstadoSeguro();
 
   // Esperar sincronizacion de hora antes de utilizar TLS.
 
-  if (USAR_TLS && !horaSincronizada()) {
+  if (!horaSincronizada()) {
 
     return;
   }
@@ -527,15 +538,7 @@ void mantenerMQTT() {
 
       Serial.println("Error al solicitar suscripcion.");
 
-      if (USAR_TLS) {
-
-        clienteSeguro.stop();
-      }
-
-      else {
-
-        clientePrueba.stop();
-      }
+      clienteSeguro.stop();
 
       return;
     }
@@ -555,15 +558,7 @@ void mantenerMQTT() {
 
       Serial.println("Error al publicar conexion.");
 
-      if (USAR_TLS) {
-
-        clienteSeguro.stop();
-      }
-
-      else {
-
-        clientePrueba.stop();
-      }
+      clienteSeguro.stop();
 
       return;
     }
@@ -598,10 +593,28 @@ void mantenerMQTT() {
 void recibirArduino() {
 
   static bool descartarLinea = false;
+  static unsigned long ultimoCaracter = 0;
+
+  if (datosArduino.length() > 0 &&
+      millis() - ultimoCaracter >= TIEMPO_TRAMA_MS) {
+    datosArduino = "";
+    descartarLinea = true;  // descartar el resto hasta el siguiente salto de linea
+    Serial.println("Trama serial incompleta descartada.");
+  }
 
   while (Serial2.available()) {
 
     char caracter = Serial2.read();
+    ultimoCaracter = millis();
+
+    // Descartar caracteres de control inesperados para evitar
+    // interpretar tramas truncadas o con bytes nulos.
+    if (caracter != '\n' && caracter != '\r' &&
+        (caracter < 32 || caracter > 126)) {
+      datosArduino = "";
+      descartarLinea = true;
+      continue;
+    }
 
 
     // --------------------------------------------------------
@@ -821,61 +834,25 @@ void recibirMQTT(
   unsigned int length
 ) {
 
-  // Comprobar que el mensaje corresponde al ventilador.
-
-  if (String(topic) != TOPIC_VENTILADOR_ORDEN) {
-
+  // Aceptar ordenes solo en el topic esperado y con enlace activo.
+  if (topic == nullptr || payload == nullptr ||
+      strcmp(topic, TOPIC_VENTILADOR_ORDEN) != 0 ||
+      WiFi.status() != WL_CONNECTED || !mqtt.connected()) {
     return;
   }
 
-
-  // ----------------------------------------------------------
-  // OBTENER MENSAJE RECIBIDO
-  // ----------------------------------------------------------
-
-  String mensaje = "";
-
-  if (length > 3) {
-
-    return;
-  }
-
-  for (unsigned int i = 0; i < length; i++) {
-
-    mensaje += (char)payload[i];
-  }
-
-  Serial.print("Orden recibida desde la app: ");
-  Serial.println(mensaje);
-
-
-  // ----------------------------------------------------------
-  // COMANDO ON
-  // ----------------------------------------------------------
-
-  if (mensaje == "ON") {
-
+  // Comparar los bytes completos: no aceptar mensajes parciales,
+  // caracteres adicionales ni bytes nulos.
+  if (length == 2 && memcmp(payload, "ON", 2) == 0) {
+    Serial.println("Orden recibida desde la app: ON");
     controlarVentilador(true);
   }
-
-
-  // ----------------------------------------------------------
-  // COMANDO OFF
-  // ----------------------------------------------------------
-
-  else if (mensaje == "OFF") {
-
+  else if (length == 3 && memcmp(payload, "OFF", 3) == 0) {
+    Serial.println("Orden recibida desde la app: OFF");
     controlarVentilador(false);
   }
-
-
-  // ----------------------------------------------------------
-  // COMANDO NO RECONOCIDO
-  // ----------------------------------------------------------
-
   else {
-
-    Serial.println("Orden no reconocida.");
+    Serial.println("Orden no reconocida. No se modifica el rele.");
   }
 }
 
@@ -916,6 +893,20 @@ void controlarVentilador(bool encender) {
   // Indicar que el estado debe publicarse en MQTT.
 
   estadoPendiente = true;
+}
+
+
+// ============================================================
+// ESTADO DE REPOSO ANTE PERDIDA DE CONEXION
+// ============================================================
+// OFF se adopta para este prototipo de laboratorio.
+// En una instalacion industrial debe definirse segun el analisis de riesgo.
+
+void activarEstadoSeguro() {
+  if (ventiladorEncendido) {
+    controlarVentilador(false);
+    Serial.println("Fail-safe: ventilador apagado por perdida de conexion.");
+  }
 }
 
 
