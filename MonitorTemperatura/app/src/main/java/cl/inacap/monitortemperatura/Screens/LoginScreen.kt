@@ -1,5 +1,5 @@
 package cl.inacap.monitortemperatura.Screens
-import android.content.Context
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -26,30 +26,24 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
+import cl.inacap.monitortemperatura.AlmacenSeguro
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
-
-private const val MAX_INTENTOS = 3
 
 @Composable
 fun LoginScreen(navController: NavHostController) {
     val auth = FirebaseAuth.getInstance()
-    val prefs = LocalContext.current.getSharedPreferences("seguridad", Context.MODE_PRIVATE)
+    val contexto = LocalContext.current
+    val almacen = remember { AlmacenSeguro(contexto) }
+    val maximo = AlmacenSeguro.MAX_INTENTOS
 
     var correo by remember { mutableStateOf("") }
     var clave by remember { mutableStateOf("") }
     var mensaje by remember { mutableStateOf("") }
-
-    // Intentos fallidos guardados para el correo que se está escribiendo
-    var intentos by remember(correo) {
-        mutableStateOf(prefs.getInt("intentos_" + correo.trim().lowercase(), 0))
-    }
-    val bloqueado = intentos >= MAX_INTENTOS
-
-    fun guardarIntentos(n: Int) {
-        prefs.edit().putInt("intentos_" + correo.trim().lowercase(), n).apply()
-        intentos = n
-    }
+    var cargando by remember { mutableStateOf(false) }
+    var intentos by remember(correo) { mutableStateOf(almacen.intentos(correo)) }
+    val bloqueado = intentos >= maximo
 
     fun irAPrincipal() {
         navController.navigate("principal") {
@@ -74,6 +68,7 @@ fun LoginScreen(navController: NavHostController) {
                 onValueChange = { correo = it },
                 label = { Text("Correo") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(12.dp))
@@ -90,25 +85,37 @@ fun LoginScreen(navController: NavHostController) {
             Spacer(modifier = Modifier.height(16.dp))
 
             Button(
-                enabled = !bloqueado,
+                enabled = !bloqueado && !cargando,
                 onClick = {
-                    if (correo.isBlank() || clave.isBlank()) {
+                    val c = correo.trim()
+                    if (c.isBlank() || clave.isBlank()) {
                         mensaje = "Ingrese correo y contraseña"
                     } else {
-                        auth.signInWithEmailAndPassword(correo.trim(), clave)
+                        cargando = true
+                        mensaje = ""
+                        auth.signInWithEmailAndPassword(c, clave)
                             .addOnCompleteListener { tarea ->
+                                cargando = false
                                 if (tarea.isSuccessful) {
-                                    guardarIntentos(0)
+                                    almacen.reiniciar(c)
                                     irAPrincipal()
-                                } else if (tarea.exception is FirebaseNetworkException) {
-                                    mensaje = "Sin conexión a Internet"
                                 } else {
-                                    val nuevos = intentos + 1
-                                    guardarIntentos(nuevos)
-                                    mensaje = if (nuevos >= MAX_INTENTOS) {
-                                        "Cuenta bloqueada por $MAX_INTENTOS intentos fallidos. Recupere su contraseña."
-                                    } else {
-                                        "No se pudo iniciar sesión. Intentos restantes: ${MAX_INTENTOS - nuevos}"
+                                    clave = ""
+                                    when (tarea.exception) {
+                                        is FirebaseNetworkException ->
+                                            mensaje = "Sin conexión a Internet. Verifique su red."
+                                        is FirebaseTooManyRequestsException ->
+                                            mensaje = "Demasiados intentos. Espere unos minutos e intente de nuevo."
+                                        else -> {
+                                            val nuevos = almacen.intentos(c) + 1
+                                            almacen.guardarIntentos(c, nuevos)
+                                            intentos = nuevos
+                                            mensaje = if (nuevos >= maximo) {
+                                                "Cuenta bloqueada por $maximo intentos fallidos. Recupere su contraseña."
+                                            } else {
+                                                "No se pudo iniciar sesión. Intentos restantes: ${maximo - nuevos}"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -120,14 +127,20 @@ fun LoginScreen(navController: NavHostController) {
             }
 
             OutlinedButton(
+                enabled = !cargando,
                 onClick = {
-                    if (correo.isBlank() || clave.length < 6) {
+                    val c = correo.trim()
+                    if (c.isBlank() || clave.length < 6) {
                         mensaje = "Ingrese un correo y una contraseña de al menos 6 caracteres"
                     } else {
-                        auth.createUserWithEmailAndPassword(correo.trim(), clave)
+                        cargando = true
+                        auth.createUserWithEmailAndPassword(c, clave)
                             .addOnCompleteListener { tarea ->
+                                cargando = false
                                 if (tarea.isSuccessful) {
                                     irAPrincipal()
+                                } else if (tarea.exception is FirebaseNetworkException) {
+                                    mensaje = "Sin conexión a Internet. Verifique su red."
                                 } else {
                                     mensaje = "No se pudo crear la cuenta. ¿El correo ya está registrado?"
                                 }
@@ -140,19 +153,36 @@ fun LoginScreen(navController: NavHostController) {
             }
 
             TextButton(
+                enabled = !cargando,
                 onClick = {
-                    if (correo.isBlank()) {
+                    val c = correo.trim()
+                    if (c.isBlank()) {
                         mensaje = "Ingrese su correo para recuperar la contraseña"
                     } else {
-                        guardarIntentos(0)  // reinicia el contador local y habilita el botón de ingreso
-                        auth.sendPasswordResetEmail(correo.trim())
-                            .addOnCompleteListener { tarea ->
-                                mensaje = if (tarea.isSuccessful) {
-                                    "Si el correo está registrado, recibirá un enlace para restablecer su contraseña."
-                                } else {
-                                    "No se pudo enviar el correo. Revise el correo ingresado y su conexión."
+                        val espera = almacen.segundosParaRecuperar(c)
+                        if (espera > 0) {
+                            mensaje = "Ya se envió una solicitud. Espere $espera s para pedir otra."
+                        } else {
+                            cargando = true
+                            auth.sendPasswordResetEmail(c)
+                                .addOnCompleteListener { tarea ->
+                                    cargando = false
+                                    if (tarea.isSuccessful) {
+                                        val estabaBloqueado = almacen.intentos(c) >= maximo
+                                        almacen.registrarRecuperacion(c)
+                                        intentos = almacen.intentos(c)
+                                        mensaje = if (estabaBloqueado) {
+                                            "Si el correo está registrado, recibirá un enlace para restablecer su contraseña. Tiene 1 intento para ingresar con la nueva."
+                                        } else {
+                                            "Si el correo está registrado, recibirá un enlace para restablecer su contraseña."
+                                        }
+                                    } else if (tarea.exception is FirebaseNetworkException) {
+                                        mensaje = "Sin conexión a Internet. Verifique su red."
+                                    } else {
+                                        mensaje = "No se pudo enviar el correo. Intente de nuevo."
+                                    }
                                 }
-                            }
+                        }
                     }
                 }
             ) {
@@ -160,6 +190,12 @@ fun LoginScreen(navController: NavHostController) {
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+            if (bloqueado) {
+                Text("Ingreso bloqueado por intentos fallidos. Use «¿Olvidó su contraseña?».")
+            }
+            if (cargando) {
+                Text("Procesando...")
+            }
             Text(mensaje)
         }
     }
